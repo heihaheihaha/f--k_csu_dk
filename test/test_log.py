@@ -10,6 +10,11 @@ import structlog
 from app import log
 
 
+def test_submission_ticket_is_redacted():
+    fields = log.redact({"detail": '{"dkNonce":"test-only"}', "data": {"dkNonce": "test-only"}})
+    assert "test-only" not in str(fields)
+
+
 @pytest.fixture()
 def output(monkeypatch):
     stream = io.StringIO()

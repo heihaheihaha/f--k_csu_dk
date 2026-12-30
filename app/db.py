@@ -50,6 +50,7 @@ _ADDITIVE_COLUMN_DDL = {
     ("accounts", "not_before"): "TEXT",
     ("accounts", "lx"): "TEXT NOT NULL DEFAULT ''",
     ("verifications", "dklb"): "TEXT NOT NULL DEFAULT 'PA'",
+    ("verifications", "dkbc"): "TEXT",
 }
 
 
@@ -274,15 +275,15 @@ def purge_old_records(cutoff_iso: str) -> int:
 
 
 def upsert_verification(account_id: int, run_at: str, trigger: str, next_at: str,
-                        created_at: str, dklb: str = "PA") -> None:
+                        created_at: str, dklb: str = "PA", dkbc: str | None = None) -> None:
     _exec(
-        """INSERT INTO verifications (account_id, run_at, trigger, next_at, rounds, dklb, created_at)
-           VALUES (?, ?, ?, ?, 0, ?, ?)
+        """INSERT INTO verifications (account_id, run_at, trigger, next_at, rounds, dklb, dkbc, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?, ?)
            ON CONFLICT(account_id) DO UPDATE SET
              run_at = excluded.run_at, trigger = excluded.trigger,
-             next_at = excluded.next_at, rounds = 0, dklb = excluded.dklb,
+             next_at = excluded.next_at, rounds = 0, dklb = excluded.dklb, dkbc = excluded.dkbc,
              created_at = excluded.created_at""",
-        (account_id, run_at, trigger, next_at, dklb, created_at),
+        (account_id, run_at, trigger, next_at, dklb, dkbc, created_at),
     )
 
 

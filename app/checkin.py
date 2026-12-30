@@ -52,6 +52,7 @@ AUTH_CODES = frozenset({"401", "403"})
 
 VERIFY_RECHECK_SEC = 30.0
 VERIFY_MAX_ROUNDS = 3
+TICKET_MAX_AGE_MS = 240_000
 
 JITTER_ATTEMPTS = 2
 
@@ -535,23 +536,32 @@ def _jitter_coord(client: ZhxgClient, account: dict,
     return coord
 
 
-def _read_submit_result(client: ZhxgClient, account_id: int,
-                       dklb: str = "PA") -> tuple[bool, str | None]:
+def _flag(value: object) -> bool | None:
+    """只接受学校明确的布尔值或整数 0/1。"""
+    return bool(value) if type(value) in (bool, int) and value in (0, 1) else None
+
+
+def _read_submit_result(client: ZhxgClient, account_id: int, dklb: str,
+                        dkbc: str | None) -> tuple[bool | None, str | None]:
+    """复核结果分已打卡、明确未打卡、暂时无法确认三种。"""
     try:
         response = client.dk_status(dklb=dklb)
     except Exception as error:  # noqa: BLE001 - 查询失败不代表打卡失败
         log_event("checkin.verify_read_failed", level="warning", account_id=account_id,
                   detail=scrub_detail(str(error)))
-        return False, None
+        return None, None
+    if not isinstance(response, dict):
+        return None, None
     code = str(response.get("code") or "")
     if code != OK_CODE:
         log_event("checkin.verify_read_failed", level="warning", account_id=account_id,
                   upstream_status=code, detail=scrub_detail(response.get("message") or ""))
-        return False, None
-    data = response.get("data") or {}
-    if data.get("sfydk"):
-        return True, data.get("dksj")
-    return False, None
+        return None, None
+    data = response.get("data")
+    if not isinstance(data, dict) or (dkbc and data.get("dkbc") and dkbc != data["dkbc"]):
+        return None, None
+    confirmed = _flag(data.get("sfydk"))
+    return confirmed, data.get("dksj") if confirmed else None
 
 
 def _other_coord(account: dict) -> tuple[float, float]:
@@ -593,34 +603,86 @@ def _submit_other(client: ZhxgClient, account: dict, data: dict,
 
 
 def _submit_at(client: ZhxgClient, account: dict, data: dict, dklb: str,
-               coord: tuple[float, float], name: str) -> tuple[CheckinStatus, str, str | None] | None:
+               coord: tuple[float, float], name: str, **fields) -> tuple[CheckinStatus, str, str | None] | None:
+    shift = data.get("dkbc") or ""
     try:
-        result = client.submit_dk(jd=coord[0], wd=coord[1], dkbc=data.get("dkbc") or "", dkdz=name)
-    except (requests.RequestException, TimeoutError, ConnectionError, ExitUnreachableError) as error:
+        result = client.submit_dk(jd=coord[0], wd=coord[1], dkbc=shift, dkdz=name, **fields)
+    except (requests.RequestException, TimeoutError, ConnectionError, ExitUnreachableError, ZhxgError) as error:
         log_event("checkin.submit_unknown", level="warning", account_id=account["id"],
                   detail=scrub_detail(str(error)))
-        return None
-    if result.get("code") != OK_CODE:
-        raise RuntimeError(f"提交失败：{result.get('message') or str(result)[:160]}")
-    confirmed, dksj = _read_submit_result(client, account["id"], dklb)
+        result = None
+
+    # 提交的 331 与初次查询的 331 含义不同。只读复核，绝不重放本次请求。
+    confirmed, dksj = _read_submit_result(client, account["id"], dklb, shift)
     if confirmed:
-        return CheckinStatus.SUCCESS, f"打卡成功（{dksj}）", dksj
+        return CheckinStatus.SUCCESS, f"打卡成功（{dksj or '—'}）", dksj
+    code = str(result.get("code")) if isinstance(result, dict) else ""
+    if confirmed is False and code != OK_CODE and code.isascii() and code.isdigit() and len(code) <= 3:
+        reason = {
+            "请刷新页面后重新打卡": "学校要求刷新打卡信息，复核未发现本次记录",
+            "请在微信小程序中打卡": "学校要求通过微信小程序打卡",
+        }.get(str(result.get("message") or result.get("msg")), "学校未接受此次提交，复核未发现本次记录")
+        return CheckinStatus.FAILED, f"提交失败（{code}）：{reason}", None
     return None
 
 
+def _submit_ticketed(client: ZhxgClient, account: dict, data: dict, dklb: str,
+                     received_ns: int) -> tuple[CheckinStatus, str, str | None] | None:
+    """本次查询签发的凭据只在本次校验与提交间有效。"""
+    ticket, clock, shift = data.get("dkNonce"), data.get("fwqsj"), data.get("dkbc")
+    if not isinstance(ticket, str) or not ticket.strip() or len(ticket) > 1024:
+        return CheckinStatus.FAILED, "学校未签发有效打卡凭据，未提交", None
+    if type(clock) is not int or not 10**12 <= clock < 10**13:
+        return CheckinStatus.FAILED, "学校时间异常，未提交", None
+    if not isinstance(shift, str) or not shift.strip():
+        return CheckinStatus.FAILED, "学校未返回打卡班次，未提交", None
+
+    coord = _coords_for(account)
+    if coord is None:
+        coord, location, _source = _determine_location(client, account, dklb)
+    else:
+        location = buildings.verdict(client, coord, dklb)
+    if coord is None or _flag(location.get("canDk")) is not True:
+        return CheckinStatus.FAILED, "位置校验未通过，未提交", None
+    name = location.get("yxMc")
+    if not isinstance(name, str) or not name.strip():
+        return CheckinStatus.FAILED, "学校未返回楼栋地址，未提交", None
+    elapsed_ms = (time.monotonic_ns() - received_ns) // 1_000_000
+    if elapsed_ms >= TICKET_MAX_AGE_MS:
+        return CheckinStatus.FAILED, "本次打卡凭据已过期，未提交", None
+    # 复用学校刚刚核验的坐标和楼栋，省市只取本次学校返回值。
+    return _submit_at(client, account, data, dklb, coord, name.strip(), ticket=ticket,
+                      point_at=clock + elapsed_ms, dksf=location.get("dksf") or data.get("dksf") or "",
+                      dkcs=location.get("dkcs") or data.get("dkcs") or "")
+
+
 def _submit(client: ZhxgClient, account: dict, data: dict,
-            dklb: str = "PA") -> tuple[CheckinStatus, str, str | None] | None:
-    if data.get("sfydk"):
+            dklb: str, received_ns: int) -> tuple[CheckinStatus, str, str | None] | None:
+    done = _flag(data.get("sfydk"))
+    if done:
         dksj = data.get("dksj")
         return CheckinStatus.SKIPPED, f"今日已打卡（{dksj or '—'}）", dksj
-    if not data.get("kdk"):
+    exempt = data.get("sfmdk", False)
+    if exempt in ("0", "1"):
+        exempt = int(exempt)
+    if _flag(exempt) is None:
+        return CheckinStatus.FAILED, "学校免打卡标记异常，未提交", None
+    if exempt:
+        return CheckinStatus.NO_TASK, "无需打卡", None
+    if _flag(data.get("kdk")) is not True:
         reason = data.get("bkyy") or "未知原因"
         if str(reason).strip().rstrip("。！!") in {"您无需打卡", "无需打卡"}:
             return CheckinStatus.NO_TASK, "无需打卡", None
         status = CheckinStatus.WAITING if _outside_checkin_window(data) else CheckinStatus.FAILED
         return status, f"当前不可打卡：{reason}", None
 
+    if done is None:
+        return CheckinStatus.FAILED, "学校未明确返回是否已打卡，未提交", None
     lx = str(data.get("lx") or account.get("lx") or "")
+    if "dkNonce" in data or "fwqsj" in data:
+        if lx == "3":
+            return CheckinStatus.FAILED, "其他类型打卡需要在学校页面确认，未提交", None
+        return _submit_ticketed(client, account, data, dklb, received_ns)
     if lx == "3":
         return _submit_other(client, account, data, dklb)
 
@@ -727,9 +789,9 @@ def _recheck_at(after_seconds: float) -> str:
 
 
 def _defer_verification(account: dict, run_at: str, trigger: str,
-                        dklb: str = "PA") -> CheckinResult:
+                        dklb: str = "PA", dkbc: str | None = None) -> CheckinResult:
     db.upsert_verification(account["id"], run_at, trigger,
-                           _recheck_at(VERIFY_RECHECK_SEC), run_at, dklb)
+                           _recheck_at(VERIFY_RECHECK_SEC), run_at, dklb, dkbc)
     log_event("checkin.verify_deferred", level="warning", account_id=account["id"],
               round=1, due_in=VERIFY_RECHECK_SEC, dklb=dklb)
     return {"status": CheckinStatus.WAITING, "message": "已提交打卡，等待学校确认",
@@ -757,28 +819,18 @@ def _resolve_verification_body(account: dict) -> CheckinResult | None:
         forget_verification(account["id"])
         return None
 
-    detail = ""
     dklb = str(task.get("dklb") or _dklb_for_type(account.get("lx")))
-    try:
-        response = client.dk_status(dklb=dklb)
-    except Exception as error:  # noqa: BLE001 - 查询失败不代表打卡失败
-        response, detail = {}, scrub_detail(str(error))
-    code = str(response.get("code") or "")
-    if code and code != OK_CODE:
-        detail = scrub_detail(response.get("message") or f"code={code}")
-    data = response.get("data") or {}
+    confirmed, dksj = _read_submit_result(client, account["id"], dklb, task.get("dkbc"))
     rounds = int(task.get("rounds") or 0) + 1
 
-    if code == OK_CODE and data.get("sfydk"):
-        dksj = data.get("dksj")
-        status, message = CheckinStatus.SUCCESS, f"打卡成功（{dksj}）"
+    if confirmed:
+        status, message = CheckinStatus.SUCCESS, f"打卡成功（{dksj or '—'}）"
     elif rounds >= VERIFY_MAX_ROUNDS:
-        dksj = data.get("dksj")
-        status, message = CheckinStatus.FAILED, "提交返回成功但复核未通过，请手动确认"
+        status, message = CheckinStatus.FAILED, "打卡结果复核未通过，请手动确认"
     else:
         db.bump_verification(account["id"], _recheck_at(VERIFY_RECHECK_SEC))
         log_event("checkin.verify_deferred", level="warning", account_id=account["id"],
-                  round=rounds + 1, due_in=VERIFY_RECHECK_SEC, dklb=dklb, detail=detail)
+                  round=rounds + 1, due_in=VERIFY_RECHECK_SEC, dklb=dklb)
         return None
 
     message = scrub_detail(message)
@@ -786,7 +838,7 @@ def _resolve_verification_body(account: dict) -> CheckinResult | None:
         _record(account, run_at, task["trigger"], status, message, dksj)
         forget_verification(account["id"])
     log_event("checkin.verify_resolved", account_id=account["id"], status=status,
-              rounds=rounds, dklb=dklb, detail=detail)
+              rounds=rounds, dklb=dklb)
     return {"status": status, "message": message, "dksj": dksj}
 
 
@@ -842,18 +894,19 @@ def _attempt(account: AccountRow | dict, trigger: str) -> CheckinResult:
             raise RuntimeError("账号已停用")
 
         client, response, code, dklb = _business_status(account)
+        received_ns = time.monotonic_ns()
         data = response.get("data") or {}
         if code == NO_TASK_CODE:
             status = CheckinStatus.NO_TASK
             message = "无需打卡"
         elif code != OK_CODE:
-            raise RuntimeError(f"业务接口返回异常：{str(response)[:160]}")
+            raise RuntimeError("业务接口返回异常，请稍后再试")
         else:
             _save_checkin_window(account, data)
             persist_state(account["id"], client)
-            outcome = _submit(client, account, data, dklb)
+            outcome = _submit(client, account, data, dklb, received_ns)
             if outcome is None:
-                return _defer_verification(account, run_at, trigger, dklb)
+                return _defer_verification(account, run_at, trigger, dklb, data.get("dkbc"))
             status, message, dksj = outcome
     except ExitUnreachableError:
         raise

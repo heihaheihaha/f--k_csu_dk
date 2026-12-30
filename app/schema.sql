@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS verifications (
   next_at    TEXT NOT NULL,
   rounds     INTEGER NOT NULL DEFAULT 0,
   dklb       TEXT NOT NULL DEFAULT 'PA',
+  dkbc       TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS scheduler_lease (

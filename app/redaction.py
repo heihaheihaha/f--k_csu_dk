@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-_SECRET_KEYS = r"CASTGC|JSESSIONID|authorization|token|password|passwd|pwd|cookies?|secret|casual"
+_SECRET_KEYS = r"CASTGC|JSESSIONID|authorization|token|dkNonce|password|passwd|pwd|cookies?|secret|casual"
 _QUOTABLE_KEYS = rf"(?:{_SECRET_KEYS}|set-cookie)"
 _SECRET_IN_TEXT = re.compile(
     r"eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}"

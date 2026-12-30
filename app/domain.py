@@ -82,6 +82,9 @@ class DkStatusData(TypedDict, total=False):
     kdk: bool            # 可否打卡
     bkyy: str            # 不可打卡原因
     dkbc: str            # 打卡班次
+    dkNonce: str         # 本次提交凭据，仅在本次请求中使用
+    fwqsj: int           # 学校时间，毫秒
+    sfmdk: bool | int | str
 
 
 class LocationData(TypedDict, total=False):
@@ -89,6 +92,8 @@ class LocationData(TypedDict, total=False):
 
     canDk: bool
     yxMc: str            # 楼栋名
+    dksf: str
+    dkcs: str
     pcMi: float | int    # 距打卡点的米数
     msg: str
     reason: str

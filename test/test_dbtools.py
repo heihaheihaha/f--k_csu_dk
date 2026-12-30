@@ -33,6 +33,7 @@ def test_init_adds_new_columns_without_rebuilding(tmp_path):
         conn.execute("ALTER TABLE accounts DROP COLUMN not_before")
         conn.execute("ALTER TABLE accounts DROP COLUMN lx")
         conn.execute("ALTER TABLE verifications DROP COLUMN dklb")
+        conn.execute("ALTER TABLE verifications DROP COLUMN dkbc")
         conn.execute("DROP TABLE schedule_notices")
         conn.execute("INSERT INTO users (email, created_at) VALUES (?, ?)", ("preserved@example.com", "now"))
         assert db.missing_structure(db._reference_structure(), db._structure(conn))
@@ -45,6 +46,7 @@ def test_init_adds_new_columns_without_rebuilding(tmp_path):
         assert lx[2:5] == ("TEXT", 1, "''")
         dklb = next(row for row in conn.execute("PRAGMA table_info(verifications)") if row[1] == "dklb")
         assert dklb[2:5] == ("TEXT", 1, "'PA'")
+        assert "dkbc" in {row[1] for row in conn.execute("PRAGMA table_info(verifications)")}
         assert conn.execute("SELECT email FROM users").fetchone()[0] == "preserved@example.com"
         assert db.missing_structure(db._reference_structure(), db._structure(conn)) == []
     finally:

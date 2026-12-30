@@ -15,7 +15,7 @@ _SAFE_KEYS = {
     "account_id", "csu_username_tail", "message",
 }
 
-_SENSITIVE_KEY = re.compile(r"pass|pwd|secret|token|cookie|castgc|authorization|email|code|casual", re.IGNORECASE)
+_SENSITIVE_KEY = re.compile(r"pass|pwd|secret|token|nonce|cookie|castgc|authorization|email|code|casual", re.IGNORECASE)
 _SENSITIVE_VALUE = re.compile(r"^v1\.|^re_")
 _EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 

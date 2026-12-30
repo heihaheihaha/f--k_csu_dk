@@ -373,6 +373,138 @@ def engine_status(account):
     return checkin.run_checkin(account, "schedule")
 
 
+def _ticketed_client(**overrides):
+    data = {"sfydk": 0, "kdk": True, "dkbc": "晚班", "dkNonce": "one-use", "fwqsj": 1800000000000}
+    return EngineClient(data | overrides, location={"canDk": True, "yxMc": "测试楼"})
+
+
+def test_ticketed_checkin_sends_checked_point_and_current_ticket(user, monkeypatch):
+    client = checkin.ZhxgClient(token="test")
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    calls = []
+    now = 0
+
+    def post(path, payload):
+        nonlocal now
+        calls.append((path.rsplit("/", 1)[-1], payload))
+        if len(calls) == 1:
+            return {"code": 200, "data": _ticketed_client(dksf="测试省")._status}
+        if len(calls) == 2:
+            now += 125_000_000
+            return {"code": "200", "data": {"canDk": 1, "yxMc": " 测试楼 ", "dkcs": "测试市"}}
+        if len(calls) == 3:
+            return {"code": 200}
+        return {"code": "200", "data": {"sfydk": 1, "dkbc": "晚班", "dksj": "20:01"}}
+
+    monkeypatch.setattr(client, "post", post)
+    monkeypatch.setattr(checkin.time, "monotonic_ns", lambda: now)
+    assert engine_status(account)["status"] == "success"
+    assert [c[0] for c in calls] == ["queryKqDkbc", "jcqqwzsjsfndk", "xspadk", "queryKqDkbc"]
+    assert calls[1][1] == {"paramsData": {"jd": 2.5, "wd": 5.0, "dklb": "PA"}}
+    assert calls[2][1] == {
+        "jd": 2.5, "wd": 5.0, "dkbc": "晚班", "dkdz": "测试楼", "dksf": "测试省", "dkcs": "测试市",
+        "dkNonce": "one-use", "dwsj": 1800000000125, "accuracy": -1, "dwly": "unknown", "wxCode": "",
+    }
+    assert "one-use" not in str(db.list_records(account["id"]))
+
+
+@pytest.mark.parametrize("missing", ["fwqsj", "dkNonce"])
+def test_partial_ticket_fields_do_not_select_legacy_form(user, monkeypatch, missing):
+    client = _ticketed_client()
+    del client._status[missing]
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    assert engine_status(account)["status"] == "failed"
+    assert client.submitted is None
+
+
+def test_exempt_ticketed_checkin_never_submits(user, monkeypatch):
+    client = _ticketed_client(sfmdk="1")
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    assert engine_status(account)["status"] == "no_task"
+    assert client.submitted is None
+
+
+@pytest.mark.parametrize("fields", [
+    {"dkNonce": ""}, {"dkNonce": None}, {"fwqsj": None}, {"fwqsj": 1800000000}, {"dkbc": " "},
+    {"sfydk": "0"}, {"sfydk": None}, {"kdk": "0"}, {"sfmdk": "unknown"},
+])
+def test_invalid_ticketed_status_never_falls_back_to_old_form(user, monkeypatch, fields):
+    client = _ticketed_client(**fields)
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    client.check_location = lambda *_a, **_k: pytest.fail("invalid status should stop before location")
+    assert engine_status(account)["status"] == "failed"
+    assert client.submitted is None
+
+
+@pytest.mark.parametrize("code,allowed,building", [(331, True, "测试楼"), (200, "0", "测试楼"), (200, 1, " ")])
+def test_ticketed_location_requires_positive_verdict_and_building(user, monkeypatch, code, allowed, building):
+    client = _ticketed_client()
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    client.check_location = lambda *_a, **_k: {"code": code, "data": {"canDk": allowed, "yxMc": building}}
+    assert engine_status(account)["status"] == "failed"
+    assert client.submitted is None
+
+
+def test_ticket_expires_while_checking_location(user, monkeypatch):
+    client = _ticketed_client()
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    clock = iter([0, checkin.TICKET_MAX_AGE_MS * 1_000_000])
+    monkeypatch.setattr(checkin.time, "monotonic_ns", lambda: next(clock))
+    assert "过期" in engine_status(account)["message"]
+    assert client.submitted is None
+
+
+@pytest.mark.parametrize("reason,hint", [
+    ("请刷新页面后重新打卡", "刷新"), ("请在微信小程序中打卡", "小程序"), ("one-use", "未接受"),
+])
+def test_submit_331_is_a_rejection_only_after_negative_verification(user, monkeypatch, reason, hint):
+    client = _ticketed_client()
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    events = []
+
+    def status(dklb):
+        events.append("query")
+        return {"code": 200, "data": client._status}
+
+    def submit(**_kwargs):
+        events.append("submit")
+        return {"code": "331", "msg": reason}
+
+    client.dk_status, client.submit_dk = status, submit
+    result = engine_status(account)
+    assert events == ["query", "submit", "query"]
+    assert result["status"] == "failed" and "331" in result["message"] and hint in result["message"]
+    assert "one-use" not in str(db.list_records(account["id"]))
+
+
+def test_submit_331_with_confirmed_record_succeeds(user, monkeypatch):
+    client = _ticketed_client()
+    client._submit = {"code": 331, "message": "请刷新页面后重新打卡"}
+    client._after = {"sfydk": 1, "dkbc": "晚班", "dksj": "20:01"}
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    assert engine_status(account)["status"] == "success"
+    assert db.get_verification(account["id"]) is None
+
+
+@pytest.mark.parametrize("after", [
+    {"code": 331}, {"code": 200, "data": {"sfydk": "0"}}, {"code": 200, "data": []},
+    {"code": 200, "data": {"sfydk": True, "dkbc": "另一班"}},
+])
+def test_ambiguous_331_stays_read_only_until_same_shift_is_confirmed(user, monkeypatch, after):
+    client = _ticketed_client()
+    client._submit = {"code": "331"}
+    account = engine_account(user, monkeypatch, client, jd=2.5, wd=5.0)
+    client.dk_status = lambda dklb: after if client.submitted else {"code": 200, "data": client._status}
+    assert engine_status(account)["deferred"]
+    task = db.get_verification(account["id"])
+    assert task["dkbc"] == "晚班" and "one-use" not in str(task)
+    client.submit_dk = lambda **_kwargs: pytest.fail("cannot replay a submission")
+    assert engine_status(account)["deferred"]
+    assert checkin.resolve_verification(account) is None
+    client.dk_status = lambda dklb: {"code": 200, "data": {"sfydk": True, "dkbc": "晚班"}}
+    assert checkin.resolve_verification(account)["status"] == "success"
+
+
 def test_engine_relogs_when_session_rejected(user, monkeypatch):
     client = EngineClient({"sfydk": 1, "dksj": "2026-09-12 20:18:43"})
     account = engine_account(user, monkeypatch, client)

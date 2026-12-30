@@ -194,7 +194,18 @@ class ZhxgClient:
         return self.post("/qxj-padkglxx/jcqqwzsjsfndk", {"paramsData": {"jd": jd, "wd": wd, "dklb": dklb}})
 
     def submit_dk(self, jd: float, wd: float, dkbc: str, dkdz: str = "", smsy: str = "", smfj: str = "",
-                  sfwcdk: int = 0) -> dict:
+                  sfwcdk: int = 0, *, ticket: str | None = None, point_at: int | None = None,
+                  dksf: str = "", dkcs: str = "") -> dict:
+        if ticket is not None or point_at is not None:
+            if (not isinstance(ticket, str) or not ticket.strip() or len(ticket) > 1024
+                    or type(point_at) is not int or not 10**12 <= point_at < 10**13
+                    or not dkbc.strip() or not dkdz.strip()):
+                raise ValueError("本次打卡凭据、时间、班次或楼栋无效")
+            # 服务端没有设备定位读数，按协议明确标记未知来源和精度。
+            return self.post("/qxj-padkglxx/xspadk", {
+                "jd": jd, "wd": wd, "dkbc": dkbc, "dkdz": dkdz, "dksf": dksf, "dkcs": dkcs,
+                "dkNonce": ticket, "dwsj": point_at, "accuracy": -1, "dwly": "unknown", "wxCode": "",
+            })
         return self.post("/qxj-padkglxx/xspadk", {
             "jd": jd, "wd": wd, "dkbc": dkbc, "dkdz": dkdz, "smsy": smsy, "smfj": smfj, "sfwcdk": sfwcdk,
         })
