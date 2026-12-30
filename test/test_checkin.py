@@ -576,9 +576,9 @@ def test_engine_retries_exit_failure_before_submit(user, monkeypatch, phase):
     assert [record["status"] for record in db.list_records(account["id"])] == ["skipped"]
 
 
-def test_engine_bounds_exit_retries(user, monkeypatch):
-    monkeypatch.setattr(cfg, "config", cfg.config.model_copy(
-        update={"outbound_proxies": ("http://127.0.0.1:1091",)}))
+@pytest.mark.parametrize("proxies", [(), ("http://127.0.0.1:1091",)])
+def test_engine_bounds_exit_retries(user, monkeypatch, proxies):
+    monkeypatch.setattr(cfg, "config", cfg.config.model_copy(update={"outbound_proxies": proxies}))
     calls = []
 
     class DeadExitClient(EngineClient):

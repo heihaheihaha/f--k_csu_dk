@@ -86,14 +86,34 @@ def test_connection_failure_on_proxy_exit_cools_it_down(monkeypatch, stage):
         assert secret not in str(events)
 
 
-def test_missing_proxy_prevents_session_creation(monkeypatch):
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_missing_or_blank_proxy_connects_directly(monkeypatch, value):
     from app import exits
-    from app.errors import AppError
 
-    monkeypatch.setattr(cfg, "config", cfg.config.model_copy(update={"outbound_proxies": ()}))
-    exits.reset()
-    with pytest.raises(AppError, match="未配置校园网代理"):
-        ZhxgClient()
+    if value is None:
+        monkeypatch.delenv("CSU_DK_PROXIES", raising=False)
+    else:
+        monkeypatch.setenv("CSU_DK_PROXIES", value)
+    monkeypatch.setenv("HTTPS_PROXY", "http://untrusted:9999")
+    monkeypatch.setenv("ALL_PROXY", "http://untrusted:9999")
+    monkeypatch.setattr(cfg, "config", cfg.Settings())
+
+    client = ZhxgClient()
+    assert client.exit == exits.DIRECT
+    assert client.session.trust_env is False
+    for url in ("https://ca.csu.edu.cn/", "https://zhxg.csu.edu.cn/"):
+        assert client.session.merge_environment_settings(url, {}, False, True, None)["proxies"] == {}
+
+
+def test_unavailable_proxies_never_fall_back_to_direct(monkeypatch):
+    from app import exits
+
+    proxy = "http://127.0.0.1:1091"
+    monkeypatch.setenv("CSU_DK_PROXIES", proxy)
+    monkeypatch.setattr(cfg, "config", cfg.Settings())
+    exits.mark_unreachable(proxy)
+    assert not exits.available()
+    assert new_session().proxies == {"http": proxy, "https": proxy}
     with pytest.raises(ExitUnreachableError):
         new_session("")
 

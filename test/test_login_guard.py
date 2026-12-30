@@ -375,17 +375,17 @@ def test_exit_summary_counts_healthy_exits(monkeypatch):
     assert exits.available() is False
 
 
-def test_exit_summary_without_proxies(monkeypatch):
+def test_direct_exit_counts_once_and_respects_cooldown(monkeypatch):
     from app import exits
 
     monkeypatch.setattr(cfg, "config", cfg.config.model_copy(update={"outbound_proxies": ()}))
     exits.reset()
-    assert exits.summary() == {"healthy": 0, "total": 0}
+    assert exits.summary() == {"healthy": 1, "total": 1}
+    assert exits.available() is True
+    assert exits.current() == exits.DIRECT
+    assert exits.mark_frozen(exits.DIRECT) is None
+    assert exits.summary() == {"healthy": 0, "total": 1}
     assert exits.available() is False
-    from app.errors import AppError
-
-    with pytest.raises(AppError, match="未配置校园网代理"):
-        exits.current()
 
 
 def test_frozen_exit_retries_on_fallback(real_login, audit, monkeypatch):

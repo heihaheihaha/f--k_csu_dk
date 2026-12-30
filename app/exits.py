@@ -1,20 +1,21 @@
-"""校园网代理轮询与冷却。"""
+"""学校接口的网络出口选择与冷却。"""
 from __future__ import annotations
 
 import time
 from threading import Lock
 
 from . import config as cfg
-from .errors import AppError
 from .log import log_event
 
+# 直连也算一个出口，沿用现有的重试上限、健康统计和冷却机制。
+DIRECT = "direct"
 _frozen_until: dict[str, float] = {}
 _next_index = 0
 _lock = Lock()
 
 
-def _exits() -> list[str]:
-    return list(cfg.config.outbound_proxies)
+def _exits() -> tuple[str, ...]:
+    return cfg.config.outbound_proxies or (DIRECT,)
 
 
 def label(exit_: str) -> str:
@@ -25,12 +26,9 @@ def _is_healthy(candidate: str, now: float) -> bool:
     return _frozen_until.get(candidate, 0.0) <= now
 
 
-def _select(candidates: list[str], now: float) -> str:
+def _select(candidates: tuple[str, ...], now: float) -> str:
     """在已持锁时轮询选择健康出口。"""
     global _next_index
-
-    if not candidates:
-        raise AppError("未配置校园网代理，请设置 CSU_DK_PROXIES", status=503, expose=True)
 
     for offset in range(len(candidates)):
         index = (_next_index + offset) % len(candidates)

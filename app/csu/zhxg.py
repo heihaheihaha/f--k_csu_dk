@@ -82,7 +82,8 @@ def new_session(proxy: str | None = None) -> requests.Session:
     session = requests.Session()
     session.trust_env = False
     session.csu_exit = proxy
-    session.proxies.update({"http": proxy, "https": proxy})
+    if proxy != exits.DIRECT:
+        session.proxies.update({"http": proxy, "https": proxy})
     return session
 
 
@@ -124,7 +125,7 @@ class ZhxgClient:
         return self._exchange_callback(html)
 
     def _fail_exit(self, error: requests.exceptions.ConnectionError) -> None:
-        """代理连接失败时冷却出口。"""
+        """连接失败时冷却当前出口。"""
         exits.mark_unreachable(self.exit)
         raise ExitUnreachableError() from error
 

@@ -59,7 +59,7 @@ class LoginPausedError(AppError):
 
 
 class ExitUnreachableError(AppError):
-    """代理出口连接失败。"""
+    """学校网络出口连接失败。"""
 
     status = 502
     code = "exit_unreachable"
